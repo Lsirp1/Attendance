@@ -15,7 +15,10 @@ main{max-width:640px;margin:0 auto;padding:20px 16px 48px}
 h1{font-size:1.9rem;margin:8px 0 2px}
 .sub{color:var(--muted);font-family:system-ui,sans-serif;font-size:.95rem;margin:0 0 16px}
 .counts{display:flex;gap:8px;font-family:system-ui,sans-serif;font-size:.9rem;margin-bottom:16px;flex-wrap:wrap}
-.counts span{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+.counts button{background:var(--surface);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:8px 14px;font-size:.9rem;font-family:inherit;cursor:pointer}
+.counts button.sel{background:var(--accent);border-color:var(--accent);color:#fff}
+.counts button.clear{background:none;color:var(--muted)}
+.showing{font-family:system-ui,sans-serif;font-size:.85rem;color:var(--muted);margin:-8px 0 12px}
 .kid{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
 .top{display:flex;justify-content:space-between;align-items:center;gap:8px;font-family:system-ui,sans-serif}
 .name{font-size:1.2rem;font-weight:bold;font-family:Georgia,serif;overflow-wrap:anywhere}
@@ -45,6 +48,7 @@ button.reset{width:100%;margin-top:8px;background:transparent;color:var(--no);bo
   <h1 id="date"></h1>
   <p class="sub">Bible Study Attendance · names in A–Z order</p>
   <div class="counts" id="counts"></div>
+  <div class="showing" id="showing"></div>
   <div id="list"><div class="msg">Loading the list…</div></div>
   <div class="add">
     <input id="newName" placeholder="Add a name" autocomplete="off">
@@ -54,6 +58,7 @@ button.reset{width:100%;margin-top:8px;background:transparent;color:var(--no);bo
   <div class="msg err" id="note"></div>
 </main>
 <script>
+var filters={yes:false,no:false,ride:false};
 var kids=[],last="",editing=null,draft="",confirmDel=null,confirmReset=false,loaded=false,needPw=false,pw="";
 try{pw=localStorage.getItem("bsPw")||"";}catch(e){}
 var opts=[["yes","Coming"],["no","Not coming"],["ride","Needs ride"]];
@@ -65,6 +70,7 @@ async function api(method,path,body){
   if(pw)h["X-Password"]=pw;
   var r=await fetch(path,{method:method,headers:h,body:body?JSON.stringify(body):undefined});
   if(r.status===401){needPw=true;render();throw new Error("auth");}
+  if(r.status===409)throw new Error("dup");
   if(!r.ok)throw new Error("http");
   return r.json();
 }
@@ -80,7 +86,7 @@ async function refresh(force){
   catch(e){if(!needPw)note("Can’t reach the list right now. Retrying…");}
 }
 function mutate(method,path,body){
-  return api(method,path,body).then(function(l){apply(l,true);}).catch(function(){if(!needPw)note("That change couldn’t be saved. Try again.");});
+  return api(method,path,body).then(function(l){apply(l,true);}).catch(function(e){if(e.message==="dup")note(dupMsg());else if(!needPw)note("That change couldn’t be saved. Try again.");});
 }
 
 function render(){
@@ -95,8 +101,13 @@ function render(){
     w.appendChild(i);w.appendChild(b);list.appendChild(w);return;
   }
   if(!loaded){list.innerHTML='<div class="msg">Loading the list…</div>';return;}
+  var shown=kids.filter(function(k){
+    return (!filters.yes||k.status==="yes")&&(!filters.no||k.status==="no")&&(!filters.ride||k.ride);
+  });
+  var filtering=filters.yes||filters.no||filters.ride;
   if(!kids.length){list.innerHTML='<div class="msg">No names yet. Add your first one below.</div>';}
-  kids.forEach(function(k){
+  else if(!shown.length){list.innerHTML='<div class="msg">No one matches this filter.</div>';}
+  shown.forEach(function(k){
     var d=document.createElement("div");d.className="kid";
     var top=document.createElement("div");top.className="top";
     if(editing===k.id){
@@ -129,11 +140,37 @@ function render(){
     d.appendChild(o);list.appendChild(d);
   });
   var cnt=function(s){return kids.filter(function(k){return s==="ride"?k.ride:k.status===s;}).length;};
-  document.getElementById("counts").innerHTML="<span>Coming: "+cnt("yes")+"</span><span>Not coming: "+cnt("no")+"</span><span>Needs ride: "+cnt("ride")+"</span>";
+  var bar=document.getElementById("counts");bar.innerHTML="";
+  opts.forEach(function(p){
+    var b=document.createElement("button");
+    b.textContent=p[1]+": "+cnt(p[0]);
+    if(filters[p[0]])b.className="sel";
+    b.setAttribute("aria-pressed",filters[p[0]]?"true":"false");
+    b.onclick=function(){
+      filters[p[0]]=!filters[p[0]];
+      if(filters[p[0]]&&p[0]==="yes")filters.no=false;
+      if(filters[p[0]]&&p[0]==="no")filters.yes=false;
+      render();
+    };
+    bar.appendChild(b);
+  });
+  if(filtering){
+    var c=document.createElement("button");c.className="clear";c.textContent="Show everyone";
+    c.onclick=function(){filters={yes:false,no:false,ride:false};render();};
+    bar.appendChild(c);
+  }
+  document.getElementById("showing").textContent=filtering?"Showing "+shown.length+" of "+kids.length:"";
   document.getElementById("reset").textContent=confirmReset?"Tap again to clear all check marks":"Reset for next Bible study";
 }
-function saveEdit(k){var v=draft.trim();if(!v)return;editing=null;mutate("PATCH","/api/kids/"+k.id,{name:v});}
-function add(){var i=document.getElementById("newName");var v=i.value.trim();if(!v)return;i.value="";mutate("POST","/api/kids",{name:v});}
+function norm(n){return String(n||"").trim().replace(/\s+/g," ").toLowerCase();}
+function dupMsg(){return "That name is already on the list. Add a last initial, like Jaime V.";}
+function isDup(n,id){return kids.some(function(k){return k.id!==id&&norm(k.name)===norm(n);});}
+function saveEdit(k){var v=draft.trim();if(!v)return;
+  if(isDup(v,k.id)){note(dupMsg());return;}
+  note("");editing=null;mutate("PATCH","/api/kids/"+k.id,{name:v});}
+function add(){var i=document.getElementById("newName");var v=i.value.trim();if(!v)return;
+  if(isDup(v)){note(dupMsg());return;}
+  note("");i.value="";mutate("POST","/api/kids",{name:v});}
 document.getElementById("addBtn").onclick=add;
 document.getElementById("newName").onkeydown=function(e){if(e.key==="Enter")add();};
 document.getElementById("reset").onclick=function(){
