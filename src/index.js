@@ -40,11 +40,18 @@ export class AttendanceList extends DurableObject {
       try { body = await request.json(); } catch { body = {}; }
     }
 
+    const clean = (n) => String(n || "").trim().replace(/\s+/g, " ").slice(0, 60);
+    const key = (n) => clean(n).toLowerCase();
+    const taken = (n, exceptId) =>
+      Object.values(kids).some((k) => k.id !== exceptId && key(k.name) === key(n));
+    const dup = () => json({ error: "duplicate" }, 409);
+
     if (pathname === "/api/kids" && method === "GET") return list();
 
     if (pathname === "/api/kids" && method === "POST") {
-      const name = String(body.name || "").trim().slice(0, 60);
+      const name = clean(body.name);
       if (!name) return json({ error: "name required" }, 400);
+      if (taken(name)) return dup();
       const id = crypto.randomUUID();
       kids[id] = { id, name, status: "", ride: false };
       await save();
@@ -68,8 +75,11 @@ export class AttendanceList extends DurableObject {
       if (!kid) return list();
       if (method === "PATCH") {
         if (typeof body.name === "string") {
-          const name = body.name.trim().slice(0, 60);
-          if (name) kid.name = name;
+          const name = clean(body.name);
+          if (name) {
+            if (taken(name, kid.id)) return dup();
+            kid.name = name;
+          }
         }
         if (["", "yes", "no"].includes(body.status)) kid.status = body.status;
         if (typeof body.ride === "boolean") kid.ride = body.ride;
